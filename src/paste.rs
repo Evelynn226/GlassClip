@@ -41,7 +41,7 @@ impl Target {
     }
 }
 
-// The native window procedure and WebView IPC run on the same UI thread.
+// The native window procedure and GPUI callbacks run on the same UI thread.
 // Losing activation invalidates even a copy that is still decoding on the worker.
 thread_local! {
     static TARGET: Cell<Option<Target>> = const { Cell::new(None) };

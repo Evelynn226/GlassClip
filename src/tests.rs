@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::{Clip, Query, now};
 use image::{Rgba, RgbaImage};
+use serde_json::json;
 
 fn all() -> Query {
     Query {
@@ -65,7 +66,7 @@ fn encrypted_reopen_and_restore() -> Result<()> {
         assert_eq!(restored, img);
         let list = db.list(&all())?;
         assert_eq!(list["counts"]["all"], 2);
-        assert!(!list["items"][0]["thumb"].as_str().unwrap().is_empty());
+        assert!(!list["items"][0]["thumb"].as_array().unwrap().is_empty());
         assert_eq!(list["items"][1]["label"], sample);
     }
     std::fs::remove_file(path)?;
@@ -424,5 +425,17 @@ fn acrylic_migration_and_bounds() -> Result<()> {
         assert_eq!(s.validate().is_ok(), ok);
     }
     assert_eq!((s.frost, s.refraction, s.saturation), (28, 82, 32));
+    Ok(())
+}
+
+#[test]
+fn auto_update_defaults_on_and_persists_opt_out() -> Result<()> {
+    let mut db = temp_db()?;
+    let mut s =
+        Settings::from_saved(br#"{"material":"acrylic","theme":"light","hotkey":"Alt+F9"}"#)?;
+    assert!(s.auto_update);
+    s.auto_update = false;
+    db.configure(&s)?;
+    assert_eq!(db.settings()?, s);
     Ok(())
 }

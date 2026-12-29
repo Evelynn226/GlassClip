@@ -3,12 +3,13 @@ use crate::{
     store::{Material, Settings},
 };
 use anyhow::{Context, Result, bail, ensure};
+use async_channel::Sender;
+use gpui::Window;
 use std::time::{Duration, Instant};
 use std::{
     ptr::{null, null_mut},
     sync::OnceLock,
 };
-use tao::{event_loop::EventLoopProxy, platform::windows::WindowExtWindows, window::Window};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Dwm::*,
@@ -17,7 +18,7 @@ use windows_sys::Win32::{
 };
 use winreg::{RegKey, enums::*};
 
-static EVENTS: OnceLock<EventLoopProxy<Action>> = OnceLock::new();
+static EVENTS: OnceLock<Sender<Action>> = OnceLock::new();
 static RESTART: OnceLock<u32> = OnceLock::new();
 const TRAY: u32 = WM_APP + 113;
 const REOPEN: u32 = WM_APP + 114;
@@ -53,7 +54,10 @@ pub fn first_instance(silent: bool) -> Result<bool> {
         }
         if !silent {
             for _ in 0..30 {
-                let hwnd = FindWindowW(wide(CLASS).as_ptr(), null());
+                let mut hwnd = FindWindowW(wide(CLASS).as_ptr(), null());
+                if hwnd.is_null() {
+                    EnumWindows(Some(find_panel), (&mut hwnd as *mut HWND) as isize);
+                }
                 if !hwnd.is_null() {
                     let mut pid = 0;
                     GetWindowThreadProcessId(hwnd, &mut pid);
@@ -69,6 +73,52 @@ pub fn first_instance(silent: bool) -> Result<bool> {
     Ok(false)
 }
 
+unsafe extern "system" fn find_panel(hwnd: HWND, ptr: isize) -> i32 {
+    unsafe {
+        if !GetPropW(hwnd, wide(CLASS).as_ptr()).is_null() {
+            *(ptr as *mut HWND) = hwnd;
+            return 0;
+        }
+    }
+    1
+}
+pub fn dark(theme: &str) -> bool {
+    theme == "dark"
+        || (theme == "system"
+            && RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+                .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+                .unwrap_or(1)
+                == 0)
+}
+pub fn pin(hwnd: HWND, value: bool) -> Result<()> {
+    ensure!(
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                if value { HWND_TOPMOST } else { HWND_NOTOPMOST },
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        } != 0,
+        "置顶失败"
+    );
+    Ok(())
+}
+const CLOCK: usize = 0x47C1;
+const FAST: usize = CLOCK + 1;
+pub fn schedule(hwnd: HWND, delay: Option<Duration>) {
+    unsafe {
+        if let Some(d) = delay {
+            SetTimer(hwnd, FAST, d.as_millis().clamp(1, 60000) as u32, None);
+        } else {
+            KillTimer(hwnd, FAST);
+        }
+    }
+}
 fn notify(hwnd: HWND, op: u32) -> bool {
     unsafe {
         let mut n = NOTIFYICONDATAW {
@@ -122,7 +172,7 @@ fn show_menu(hwnd: HWND) {
 }
 fn send(a: Action) {
     if let Some(proxy) = EVENTS.get() {
-        let _ = proxy.send_event(a);
+        let _ = proxy.try_send(a);
     }
 }
 unsafe extern "system" fn handler(
@@ -148,6 +198,18 @@ unsafe extern "system" fn handler(
             send(Action::SaveSize);
             return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
         }
+        WM_TIMER if wp == FAST => {
+            unsafe {
+                KillTimer(hwnd, FAST);
+            }
+            send(Action::Tick);
+        }
+        WM_TIMER if wp == CLOCK => send(Action::Clock),
+        WM_SETTINGCHANGE => {
+            send(Action::Theme);
+            return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+        }
+        WM_CLOSE => send(Action::Hide),
         WM_HOTKEY => send(Action::Toggle),
         WM_CLIPBOARDUPDATE => send(Action::Capture(unsafe { GetClipboardSequenceNumber() })),
         REOPEN => send(Action::Show(false)),
@@ -163,9 +225,24 @@ unsafe extern "system" fn handler(
     }
     0
 }
-pub fn attach(hwnd: HWND, events: EventLoopProxy<Action>) -> Result<bool> {
+pub fn attach(hwnd: HWND, events: Sender<Action>) -> Result<bool> {
     let _ = EVENTS.set(events);
     unsafe {
+        ensure!(
+            SetPropW(hwnd, wide(CLASS).as_ptr(), 1usize as _) != 0,
+            "无法标识窗口"
+        );
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW) as _,
+        );
+        let icon = LoadIconW(GetModuleHandleW(null()), 32512 as *const u16);
+        for which in [ICON_BIG, ICON_SMALL] {
+            SendMessageW(hwnd, WM_SETICON, which as _, icon as _);
+        }
+        SetTimer(hwnd, CLOCK, 30000, None);
         let _ = RESTART.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         ensure!(
             SetWindowSubclass(hwnd, Some(handler), 1, 0) != 0,
@@ -182,12 +259,15 @@ pub fn detach(hwnd: HWND, key: i32) {
         if key != 0 {
             UnregisterHotKey(hwnd, key);
         }
+        KillTimer(hwnd, CLOCK);
+        KillTimer(hwnd, FAST);
+        RemovePropW(hwnd, wide(CLASS).as_ptr());
         RemoveClipboardFormatListener(hwnd);
         RemoveWindowSubclass(hwnd, Some(handler), 1);
         notify(hwnd, NIM_DELETE);
     }
 }
-fn parse(key: &str) -> Result<(u32, u32)> {
+pub fn parse(key: &str) -> Result<(u32, u32)> {
     let mut parts = key.split('+');
     let letter = parts.next_back().unwrap_or_default();
     let mut mods = 0;
@@ -233,46 +313,6 @@ pub fn unregister(hwnd: HWND, id: i32) {
     }
 }
 
-pub fn bounds(hwnd: HWND) -> Result<RECT> {
-    let mut rect = RECT::default();
-    ensure!(
-        unsafe { GetWindowRect(hwnd, &mut rect) } != 0,
-        "无法获取窗口尺寸"
-    );
-    Ok(rect)
-}
-pub fn resize(hwnd: HWND, mut r: RECT, edge: &str, dx: f64, dy: f64, scale: f64) -> Result<()> {
-    let physical = |v: f64| (v.clamp(-32768., 32768.) * scale).round() as i32;
-    let (dx, dy) = (physical(dx), physical(dy));
-    if edge.contains('w') {
-        r.left = (r.left + dx).min(r.right - physical(390.))
-    }
-    if edge.contains('e') {
-        r.right = (r.right + dx).max(r.left + physical(390.))
-    }
-    if edge.contains('n') {
-        r.top = (r.top + dy).min(r.bottom - physical(440.))
-    }
-    if edge.contains('s') {
-        r.bottom = (r.bottom + dy).max(r.top + physical(440.))
-    }
-    ensure!(
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        } != 0,
-        "窗口大小调整失败"
-    );
-    Ok(())
-}
-
 pub fn look(s: &crate::store::Settings) -> rf_glass::LookParams {
     rf_glass::LookParams {
         frost: s.frost.into(),
@@ -291,15 +331,14 @@ pub struct Backdrop {
     fresh_after: Option<u64>,
     checking_since: Instant,
     pub next_check: Option<Instant>,
-    status: &'static str,
+    pub status: &'static str,
 }
 
 impl Backdrop {
-    pub fn new(style: &Settings, win: &Window) -> Self {
+    pub fn new(style: &Settings) -> Self {
         Self {
             style: style.clone(),
-            dark: style.theme == "dark"
-                || (style.theme == "system" && win.theme() == tao::window::Theme::Dark),
+            dark: dark(&style.theme),
             acrylic: false,
             fresh_after: None,
             checking_since: Instant::now(),
@@ -318,24 +357,27 @@ impl Backdrop {
 
     fn detach_glass(&mut self, win: &Window) {
         self.hide();
-        if !matches!(rf_glass::state(win.hwnd()), rf_glass::GlassState::Off) {
-            rf_glass::detach(win.hwnd());
+        if !matches!(
+            rf_glass::state(crate::handle(win)),
+            rf_glass::GlassState::Off
+        ) {
+            rf_glass::detach(crate::handle(win));
         }
     }
 
     pub fn clear(&mut self, win: &Window) {
         self.detach_glass(win);
         if self.acrylic {
-            let _ = window_vibrancy::clear_acrylic(win);
+            win.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
             self.acrylic = false;
         }
     }
 
     pub fn apply(&mut self, win: &Window, reopening: bool) -> &'static str {
-        if !win.is_visible() {
+        if unsafe { IsWindowVisible(crate::handle(win) as _) == 0 } {
             return "off";
         }
-        let hwnd = win.hwnd();
+        let hwnd = crate::handle(win);
         unsafe {
             let set = |key: u32, n: u32| {
                 DwmSetWindowAttribute(hwnd as HWND, key, &n as *const _ as _, 4);
@@ -346,9 +388,13 @@ impl Backdrop {
         if self.style.material == Material::Acrylic {
             self.detach_glass(win);
             // Win11's system backdrop ignores the color argument. Apply the
-            // user tint in the transparent WebView on both Windows versions.
+            // user tint in the GPUI background on both Windows versions.
             if !self.acrylic {
-                self.acrylic = window_vibrancy::apply_acrylic(win, Some((0, 0, 0, 1))).is_ok();
+                // Clear GPUI's ACCENT_ENABLE_TRANSPARENTGRADIENT before requesting
+                // the Windows system backdrop. Otherwise it overrides Acrylic.
+                win.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
+                win.set_background_appearance(gpui::WindowBackgroundAppearance::Blurred);
+                self.acrylic = true;
             }
             self.status = if self.acrylic { "acrylic" } else { "failed" };
             return self.status;
@@ -386,7 +432,7 @@ impl Backdrop {
     }
 
     fn check(&mut self, win: &Window) -> &'static str {
-        let hwnd = win.hwnd();
+        let hwnd = crate::handle(win);
         let status = match rf_glass::state(hwnd) {
             rf_glass::GlassState::Running
                 if self.fresh_after != Some(rf_glass::present_seq(hwnd)) =>
@@ -450,6 +496,31 @@ pub fn set_startup(value: bool) -> Result<()> {
     }
     Ok(())
 }
+// GPUI restores the visible frame, while 1.x stores the client area. Compensate
+// the DWM borders once before showing so repeated restarts do not shrink it.
+pub fn restore_client(hwnd: HWND, width: f32, height: f32, scale: f32) {
+    unsafe {
+        let mut frame = RECT::default();
+        let mut client = RECT::default();
+        if GetWindowRect(hwnd, &mut frame) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+            return;
+        }
+        let dx = (width * scale).round() as i32 - client.right;
+        let dy = (height * scale).round() as i32 - client.bottom;
+        if dx != 0 || dy != 0 {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                frame.left - dx / 2,
+                frame.top - dy / 2,
+                frame.right - frame.left + dx,
+                frame.bottom - frame.top + dy,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

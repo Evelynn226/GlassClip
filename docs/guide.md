@@ -1,15 +1,15 @@
 # GlassClip 使用指南
 
-[返回项目首页](../README.md) · 适用于 GlassClip 1.3.1
+[返回项目首页](../README.md) · 适用于 GlassClip 2.0.0
 
-适用于 Windows 10 / 11 x64 的中文剪贴板工具。Rust 负责系统集成、图片处理和本地存储。界面使用系统 WebView2，所有界面资源内嵌在 EXE 中。
+适用于 Windows 10 / 11 x64 的中文剪贴板工具。Rust 负责系统集成、图片处理和本地存储。界面由 GPUI 和 Direct3D 11 绘制，不依赖浏览器运行时。
 
 ## 开始使用
 
 1. 将压缩包解压到有写入权限的独立文件夹，双击 `GlassClip.exe`。程序从启动后的下一次复制开始记录，不导入已有的系统历史。
 2. 在其他应用中复制文本、复制图片或截图。按 Ctrl + Alt + V 打开或隐藏 GlassClip。左击托盘图标也可打开面板。
 3. 单击记录复制。要直接粘贴，先在目标应用中放好光标，按快捷键呼出 GlassClip，双击一条记录。GlassClip 会切回原窗口，发送一次 Ctrl + V。窗口置顶时，面板保持打开。
-4. 使用 Ctrl + F 搜索，方向键选择，Enter 复制。点击眼睛查看完整内容，星标加入收藏。在条目上悬停后点击垃圾桶图标可删除该条记录。
+4. 使用 Ctrl + F 搜索，方向键选择，Enter 复制。点击预览图标查看内容，星标加入收藏。在条目上悬停后点击垃圾桶图标可删除该条记录。
 5. 左下角可暂停或恢复记录。暂停仅本次运行有效。右上角的关闭按钮和 Alt + F4 可隐藏窗口。按 Esc 会优先返回列表或清空搜索，再按可隐藏面板。要停止后台运行，请从设置页或托盘右键菜单选择「退出 GlassClip」。
 
 双击间隔跟随 Windows 设置。单击会立即开始复制，等双击间隔结束后再收起面板。右侧复制按钮和 Enter 仍然只复制。目标程序需支持 Ctrl + V 和相应内容格式。若目标程序以管理员身份运行或无法切回原窗口，请手动粘贴。请避免将 Ctrl + V 设为呼出快捷键。
@@ -18,8 +18,8 @@
 
 在文件资源管理器中选中一个或多个文件并按 Ctrl + C，GlassClip 会把支持的图片和文档内容分别加入历史。原来的复制操作仍可粘贴文件。点击 GlassClip 中的记录可复制图片或纯文本，即使原文件已移动也能使用。
 
-- 「设置 → 复制本地文件」中可分别开关图片和文档导入，默认均已开启。复制含敏感信息的文件前，可以关闭对应开关或暂停记录。
-- 文档上限默认每个 2 MB，可设 0.1–16 MB，步长 0.1 MB。这里 1 MB 按 1,048,576 字节计算。按原文件大小判断，等于上限仍导入，超过则跳过。同批其他文件继续处理。
+- 「设置 → 本地文件」中可分别开关图片和文档导入，默认均已开启。复制含敏感信息的文件前，可以关闭对应开关或暂停记录。
+- 文档上限默认每个 2 MB，可设 0.1–16 MB。这里 1 MB 按 1,048,576 字节计算。按原文件大小判断，等于上限仍导入，超过则跳过。同批其他文件继续处理。
 - 支持 TXT、JSON、JSONL、HTML、XML、SVG 源码、Markdown、CSV、YAML、日志和常见代码文件。按 UTF-8、带 BOM 的 UTF-16 或 GB18030 等编码读取，HTML 只作为源码显示。转换为 UTF-8 后每条记录最多 16 MiB。PDF、Word 等二进制文档不解析。
 - 支持 JPG、PNG、AVIF、WebP、BMP、GIF、TIFF 和 ICO。图片文件最多 64 MiB、4000 万像素，转换为静态 PNG 保存，动画只取静态画面。忽略文件夹、网络共享路径、联接或链接文件及未下载的云文件。
 - 列表、预览标题和搜索支持原文件名（含扩展名），不会修改磁盘文件。只保存文件名和内容，不记录所在目录。文件名和内容都相同的记录合并，同内容不同名的文件分别保留。对于早期版本未保存文件名的记录，重新复制原文件即可生成带文件名的新记录。直接复制文字和截图仍然照常记录，不受文件导入开关影响。
@@ -41,9 +41,15 @@
 - 「开机静默启动」默认关闭。开启并保存后会将带 `--silent` 的程序路径写入当前用户 Windows 登录启动项，登录后只在托盘运行。移动或删除程序前请先关闭此选项。移动后可重新开启。
 - 拖动窗口四边或四角可独立调节宽度与高度，松手后自动保存。重启恢复上次普通窗口大小，必要时按当前屏幕可用范围调整。
 
-## 从 GlassClip 1.3.0 升级
+### 检查更新
 
-从托盘菜单退出旧版，备份目录后替换同路径的 `GlassClip.exe`，保留 `data`。新版沿用原主题、玻璃参数、快捷键和保留规则，默认仍选中 HyperGlass。原路径不变时无需重新配置登录启动项。
+在 **设置 → GlassClip 2.0.0** 中可以打开 [GitHub 主页](https://github.com/Evelynn226/GlassClip) 或点击「检查更新」。自动检查默认开启，启动时检查一次，持续运行时每 24 小时再检查一次。关闭开关并保存后仍可手动检查。
+
+检查通过 Windows WinHTTP 请求 GitHub 最新正式版的公开信息，不发送剪贴板内容、文件名或本机设置。发现新版时，设置图标会显示圆点，点击版本提示可以前往[发布页](https://github.com/Evelynn226/GlassClip/releases/latest)。软件不会自行下载或安装更新。
+
+## 从 GlassClip 1.x 升级
+
+从托盘菜单退出旧版，备份目录后替换同路径的 `GlassClip.exe`，保留 `data`。新版沿用原主题、玻璃参数、快捷键和保留规则，未设置过材质的用户默认使用 HyperGlass。原路径不变时无需重新配置登录启动项。
 
 ## 从 ClipNest 升级
 
@@ -53,21 +59,16 @@
 
 - 历史与设置位于程序同级的 `data/history.db`。文本、图片、文件名、列表预览与缩略图使用 Windows DPAPI 按当前用户加密。时间、尺寸、字数、收藏状态及应用设置等元数据不加密。同一账户下运行的程序仍可能解密数据。
 - 退出后再备份或移动整个文件夹。同一电脑和 Windows 账户可继续读取。跨电脑、重装系统、重建账户后通常无法解密。请不要将此数据库当作重要资料的唯一备份。
-- 程序不上传历史内容。WebView2 采用 InPrivate 模式，运行时可能在系统临时目录创建配置或缓存。GlassClip 会跳过常见的禁止记录标记，无法识别所有敏感内容。复制密码、验证码、密钥前建议先暂停记录。Windows 自带历史和其他剪贴板工具由各自的设置管理。
-- 若系统缺少 WebView2，请安装微软的 Evergreen WebView2 Runtime。[前往微软下载](https://developer.microsoft.com/microsoft-edge/webview2/)。
+- 程序不上传历史内容。GlassClip 会跳过常见的禁止记录标记，无法识别所有敏感内容。复制密码、验证码、密钥前建议先暂停记录。Windows 自带历史和其他剪贴板工具由各自的设置管理。
 - 卸载时先关闭开机启动并退出程序，再移除 EXE。仅在确认无需保留任何历史后，才删除对应的 data 文件夹。
 
 ## 开源组件
 
-Windows 亚克力效果使用 [window-vibrancy](https://github.com/tauri-apps/window-vibrancy)。
-
-实时玻璃引擎来自 RustyFiles 的 rf-glass，使用 MIT 许可。便携包内附 ThirdPartyNotices.txt，源码中可查看 [rf-glass 许可证](../vendor/rf-glass/LICENSE)。
-
-[查看上游源码](https://github.com/gelenmedya/rustyfiles/tree/ef1bb6a6e28c8a36db47745cf823df3bd2cbafc5/crates/rf-glass)
+[GPUI](https://github.com/gelenmedya/rf-gpui/tree/49ca46f4a5729db2d66ed6e9b6d2d399288f1084) 负责界面和 Windows 系统亚克力，[rf-glass](https://github.com/gelenmedya/rustyfiles/tree/63fc05072b71a05a74ba8441cfd3857201500262/crates/rf-glass) 提供 HyperGlass。第三方许可见随附的 ThirdPartyNotices.txt。
 
 ## 从源码构建
 
-需要 Windows x64、Rust MSVC 1.98 或更高版本、Visual Studio C++ 构建工具和 Windows SDK。运行以下命令执行测试并生成 `target/release/GlassClip.exe`。
+需要 Windows x64、Rust MSVC（本次使用 1.100.1）、Visual Studio C++ 构建工具和 Windows SDK。运行以下命令执行测试并生成 `target/release/GlassClip.exe`。
 
 ```powershell
 .\build.ps1
@@ -75,9 +76,7 @@ Windows 亚克力效果使用 [window-vibrancy](https://github.com/tauri-apps/wi
 
 AVIF 构建需要 NASM。脚本优先使用 PATH 或 target/tools 中的 NASM，缺少时从 nasm.us 下载固定版本并校验 SHA-256。运行软件无需安装 NASM。中间文件默认放入系统临时目录内的 GlassClipBuild。如果临时目录含非 ASCII 字符，请先把 CARGO_TARGET_DIR 设为仅含英文字符的独立目录。
 
-运行 `node --test tests/card-click.cjs` 可检查卡片交互和窗口显示时的材质请求。测试使用模拟数据。
-
-开发预览可使用 `cargo run --release --features preview`，需确保 NASM 可用并采用英文构建目录。预览禁止系统剪贴板监听和启动项修改，使用示例数据，点击复制仍会写入系统剪贴板。仅预览构建支持 `--preview-persist` 参数，可在系统临时目录保存独立的界面测试数据库。
+开发预览可使用 `cargo run --release --features preview`，需确保 NASM 可用并采用英文构建目录。预览禁止系统剪贴板监听和启动项修改，使用示例数据，点击历史条目只模拟复制与粘贴。仅预览构建支持 `--preview-persist` 参数，可在系统临时目录保存独立的界面测试数据库。
 
 另有一个需独立 Windows 窗口站权限的剪贴板读写测试，默认跳过。它使用独立子进程和全新窗口站，创建失败时会停止，不会退回交互桌面的剪贴板。
 
@@ -88,4 +87,4 @@ cargo test --release worker::clipboard_roundtrip_isolated -- --ignored
 
 ### 测量玻璃引擎的恢复耗时
 
-在已配置好构建工具的交互式 Windows 桌面执行 `cargo run --release --locked --example glass_latency`。测试会短暂显示一个测试窗口，使用本机实时桌面作背景，仅输出首帧提交耗时、采集后端和帧序号，不读写剪贴板或保存画面。前四轮重新挂载引擎，后五轮复用设备。此测试不包含 WebView2 界面绘制时间。
+在已配置好构建工具的交互式 Windows 桌面执行 `cargo run --release --locked --example glass_latency`。测试会短暂显示一个测试窗口，使用本机实时桌面作背景，仅输出首帧提交耗时、采集后端和帧序号，不读写剪贴板或保存画面。前四轮重新挂载引擎，后五轮复用设备。此测试不包含 GPUI 界面绘制时间。

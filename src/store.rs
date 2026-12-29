@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+
 use image::{
     ImageEncoder, RgbaImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
@@ -26,6 +26,7 @@ pub enum Material {
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    pub auto_update: bool,
     pub hotkey: String,
     pub mode: String,
     pub limit: u32,
@@ -44,6 +45,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
+            auto_update: true,
             hotkey: "Ctrl+Alt+V".into(),
             mode: "count".into(),
             limit: 200,
@@ -173,6 +175,35 @@ pub struct Query {
     pub search: String,
     pub offset: usize,
     pub token: u64,
+}
+
+#[derive(Serialize, Default)]
+pub struct Counts {
+    pub all: i64,
+    pub text: i64,
+    pub image: i64,
+    pub star: i64,
+}
+#[derive(Serialize)]
+pub struct Entry {
+    pub id: i64,
+    pub stamp: i64,
+    pub star: bool,
+    pub name: Option<String>,
+    pub w: u32,
+    pub h: u32,
+    pub label: String,
+    pub thumb: Vec<u8>,
+    #[serde(skip)]
+    pub pic: Option<crate::Pic>,
+}
+#[derive(Serialize)]
+pub struct Page {
+    pub counts: Counts,
+    pub items: Vec<Entry>,
+    pub more: bool,
+    pub token: u64,
+    pub offset: usize,
 }
 
 pub struct Store {
@@ -347,7 +378,11 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn list(&self, q: &Query) -> Result<Value> {
+        Ok(serde_json::to_value(self.page(q)?)?)
+    }
+    pub fn page(&self, q: &Query) -> Result<Page> {
         let (total, images, stars): (i64, i64, i64) = self.conn.query_row(
             "SELECT COUNT(*),COUNT(*) FILTER(WHERE w>0),COUNT(*) FILTER(WHERE star=1) FROM clips",
             [],
@@ -403,24 +438,35 @@ impl Store {
                 skip -= 1;
                 continue;
             }
-            let thumb = if w > 0 {
-                STANDARD.encode(preview)
-            } else {
-                String::new()
-            };
-            items.push(
-                json!({"id":id,"stamp":stamp,"star":star,"name":name,"w":w,"h":h,"label":label,"thumb":thumb}),
-            );
+            items.push(Entry {
+                id,
+                stamp,
+                star,
+                name,
+                w,
+                h,
+                label,
+                thumb: if w > 0 { preview } else { Vec::new() },
+                pic: None,
+            });
             if items.len() > 40 {
                 break;
             }
         }
         let more = items.len() > 40;
         items.truncate(40);
-        Ok(
-            json!({"type":"list","counts":{"all":total,"text":total-images,"image":images,"star":stars},
-            "items":items,"more":more,"token":q.token,"offset":q.offset}),
-        )
+        Ok(Page {
+            counts: Counts {
+                all: total,
+                text: total - images,
+                image: images,
+                star: stars,
+            },
+            items,
+            more,
+            token: q.token,
+            offset: q.offset,
+        })
     }
     fn filename(data: Option<Vec<u8>>) -> Result<Option<String>> {
         data.map(|blob| Ok(String::from_utf8(dpapi(&blob, false)?)?))

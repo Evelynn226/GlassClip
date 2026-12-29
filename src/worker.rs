@@ -4,9 +4,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use arboard::{Clipboard, ImageData, SetExtWindows};
-use base64::{Engine, engine::general_purpose::STANDARD};
+
 use image::RgbaImage;
-use serde_json::json;
+
+use async_channel::Sender;
 use std::{
     borrow::Cow,
     ptr::null_mut,
@@ -16,7 +17,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tao::event_loop::EventLoopProxy;
 use windows_sys::Win32::System::{DataExchange::*, Memory::*};
 pub enum Job {
     Capture(u32),
@@ -132,7 +132,7 @@ fn copy(clip: Clip) -> Result<u32> {
     }
     Ok(sequence())
 }
-pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<Action>) {
+pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: Sender<Action>) {
     let mut own = None;
     let mut next = Instant::now() + Duration::from_secs(60);
     let db = || {
@@ -141,9 +141,9 @@ pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<A
             .map_err(|_| anyhow::anyhow!("数据库异常，请重新打开 GlassClip"))
     };
     let send = |v| {
-        let _ = events.send_event(Action::Reply(v));
+        let _ = events.try_send(v);
     };
-    let changed = || send(json!({"type":"changed"}));
+    let changed = || send(Action::Changed);
     loop {
         let result = (|| -> Result<bool> {
             if Instant::now() >= next {
@@ -157,7 +157,16 @@ pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<A
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(_) | Ok(Job::Stop) => return Ok(false),
                 Ok(Job::Size(size)) => db()?.save_window_size(size)?,
-                Ok(Job::List(query)) => send(db()?.list(&query)?),
+                Ok(Job::List(query)) => {
+                    let mut page = db()?.page(&query)?;
+                    for item in &mut page.items {
+                        if item.w > 0 {
+                            item.pic = crate::picture(&item.thumb, 512).ok();
+                            item.thumb = Vec::new();
+                        }
+                    }
+                    send(Action::Page(page))
+                }
                 Ok(Job::Capture(seq)) => {
                     if Some(seq) != own
                         && let Some(clip) = std::panic::catch_unwind(|| capture(seq))
@@ -191,9 +200,7 @@ pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<A
                                     changed()
                                 }
                                 if failed > 0 {
-                                    send(
-                                        json!({"type":"error","message":format!("有 {failed} 个文件无法读取或解码")}),
-                                    )
+                                    send(Action::Error(format!("有 {failed} 个文件无法读取或解码")))
                                 }
                             }
                         }
@@ -201,21 +208,29 @@ pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<A
                 }
                 Ok(Job::Copy { id, request }) => {
                     let (image, bytes) = db()?.read(id)?;
-                    let seq = copy(decode(image, bytes)?)?;
+                    let seq = if cfg!(feature = "preview") {
+                        1
+                    } else {
+                        copy(decode(image, bytes)?)?
+                    };
                     own = Some(seq);
-                    send(json!({"type":"copied","request":request,"seq":seq}))
+                    send(Action::Copied(request, seq))
                 }
                 Ok(Job::Item(cmd, id)) => match cmd.as_str() {
                     "preview" => {
                         let (image, bytes) = db()?.read(id)?;
-                        let body = if image {
-                            STANDARD.encode(bytes)
+                        let (text, pic) = if image {
+                            (String::new(), Some(crate::picture(&bytes, 2560)?))
                         } else {
-                            String::from_utf8(bytes)?
+                            (String::from_utf8(bytes)?, None)
                         };
-                        send(
-                            json!({"type":"preview","id":id,"image":image,"body":body,"name":db()?.title(id)?}),
-                        )
+                        send(Action::Preview(crate::Detail {
+                            id,
+                            name: db()?.title(id)?.unwrap_or_else(|| "内容预览".into()),
+                            text,
+                            pic,
+                            ..Default::default()
+                        }))
                     }
                     "delete" | "star" => {
                         db()?.change(id, cmd == "star")?;
@@ -228,7 +243,7 @@ pub fn run(store: Arc<Mutex<Store>>, rx: Receiver<Job>, events: EventLoopProxy<A
         })();
         match result {
             Ok(false) => break,
-            Err(e) => send(json!({"type":"error","message":format!("{e:#}")})),
+            Err(e) => send(Action::Error(format!("{e:#}"))),
             _ => {}
         }
     }
